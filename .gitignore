@@ -1,0 +1,5 @@
+.live-defense/
+incidents/
+__pycache__/
+*.pyc
+*.skill

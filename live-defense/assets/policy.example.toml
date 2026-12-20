@@ -1,0 +1,64 @@
+# live-defense policy. Copy to your project root as live-defense.toml.
+# respond.py (the gateway) and detect.py (the watcher) both read it.
+# Paths are relative to this file. Keep it in version control: it is the
+# contract for what the agent may do on its own.
+
+[general]
+# "dry-run": every apply is logged and printed, nothing may be executed.
+# "enforce": apply authorizes real changes. Switch only when a human says so.
+mode = "dry-run"
+# vercel | nftables | manual  (manual = the gateway authorizes and audits,
+# you or the agent carry out the change by hand and record it)
+platform = "vercel"
+state_dir = ".live-defense"              # audit.jsonl lives here; add it to .gitignore
+# kill_switch = ".live-defense/STOP"     # default; create the file to stop all new actions
+
+[autonomy]
+# tier 1: the agent may act alone, inside the budget below
+auto = ["block-ip", "rate-limit", "deny-pattern"]
+# tier 2: a named human must approve (--approved-by). rollback is always tier 2.
+approval = ["attack-mode", "managed-rule", "rollback"]
+
+[limits]
+default_ttl = "1h"
+max_ttl = "24h"                  # longer requests are capped; attack mode never exceeds 24h
+max_auto_actions_per_hour = 10   # tier-1 actions without a human, sliding hour
+max_active_actions = 100
+min_ipv4_prefix = 24             # never block anything wider than a /24 ...
+min_ipv6_prefix = 48             # ... or a /48
+min_rate_limit = 5               # requests per window, floor for any rate limit
+allow_private_targets = false    # true only on a host firewall that sees real internal clients
+# Paths real users request. A path-only deny rule that matches one is refused.
+live_paths = ["/", "/api/", "/login", "/checkout"]
+# Your own apps and integrations. A user-agent deny that matches one is refused.
+live_user_agents = []            # e.g. ["MyShopApp/", "Stripe/", "UptimeRobot/"]
+
+[protected]
+# Never blocked, never counted in campaigns: office/VPN egress, uptime
+# monitors, CI runners, your authorized scanners, partners' fixed IPs.
+ips = []                         # e.g. ["198.51.100.7", "203.0.113.0/28"]
+
+[vercel]
+project_id = ""                  # prj_… (from .vercel/project.json or list_projects)
+team_id = ""                     # team_… (empty for a personal account)
+hostname = "*"                   # IP blocks apply to every domain of the project
+
+[nftables]
+binary = "nft"
+family = "inet"
+table = "live_defense"
+set4 = "blocklist4"
+set6 = "blocklist6"
+
+[detect]
+window_seconds = 300             # sliding window for burst rules
+burst_404 = 20                   # distinct not-found paths per window = enumeration
+burst_auth = 10                  # login attempts per window = brute force
+rate_per_minute = 300            # requests per minute from one source = flood
+min_score = 30                   # below this an actor is noise
+campaign_min_ips = 5             # same technique from this many sources = campaign
+ignore_ips = []                  # dropped before analysis (prefer [protected] instead)
+# auth_paths = ["/login", "/api/auth", "/oauth/token"]   # replaces the built-in list
+# Extensions your app never serves; requests for them are probes.
+# Set to [] if the site really runs PHP, ASP or JSP.
+flag_extensions = ["php", "asp", "aspx", "jsp", "cgi"]

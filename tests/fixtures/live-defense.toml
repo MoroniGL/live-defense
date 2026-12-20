@@ -1,0 +1,32 @@
+# Policy used by the test suite. Mirrors assets/policy.example.toml.
+[general]
+mode = "enforce"
+platform = "vercel"
+state_dir = "STATE_DIR_PLACEHOLDER"
+
+[autonomy]
+auto = ["block-ip", "rate-limit", "deny-pattern"]
+approval = ["attack-mode", "managed-rule", "rollback"]
+
+[limits]
+default_ttl = "1h"
+max_ttl = "24h"
+max_auto_actions_per_hour = 5
+min_ipv4_prefix = 24
+min_ipv6_prefix = 48
+allow_private_targets = false
+
+[protected]
+ips = ["192.0.2.200", "192.0.2.0/28"]
+
+[vercel]
+project_id = "prj_fixture"
+team_id = "team_fixture"
+hostname = "*"
+
+[detect]
+window_seconds = 300
+burst_404 = 20
+burst_auth = 10
+rate_per_minute = 300
+campaign_min_ips = 5
