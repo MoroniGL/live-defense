@@ -33,9 +33,10 @@ def by_ip(report):
     return {i["source_ip"]: i for i in report["incidents"]}
 
 
-def combined(ip, path, status=200, ua="Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0", sec=0, method="GET"):
+def combined(ip, path, status=200, ua="Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0", sec=0, method="GET",
+             size=100):
     t = time.strftime("%d/%b/%Y:%H:%M:%S +0000", time.gmtime(1797760800 + sec))
-    return '%s - - [%s] "%s %s HTTP/1.1" %d 100 "-" "%s"' % (ip, t, method, path, status, ua)
+    return '%s - - [%s] "%s %s HTTP/1.1" %d %d "-" "%s"' % (ip, t, method, path, status, size, ua)
 
 
 def drain_request(ip, path, sec=0, status=200, host=None, ua="Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0"):
@@ -434,6 +435,85 @@ class Behaviour(unittest.TestCase):
         cfg = dict(detect.DEFAULTS, ignore_nets=[], own_hosts=["shop%d.example.org" % n for n in range(30)])
         rep = detect.analyse(lines, cfg=cfg, protected=[])
         self.assertNotIn("203.0.113.83", by_ip(rep))
+
+    def test_bulk_download(self):
+        lines = [combined("203.0.113.84", "/api/customers?page=%d" % n, sec=n, size=1_000_000) for n in range(60)]
+        inc = by_ip(run(lines))["203.0.113.84"]
+        self.assertEqual(inc["behaviours"]["bulk-download"], 60_000_000)
+        self.assertEqual(inc["severity"], "low")
+        actions = [s["action"] for s in inc["recommended"]]
+        self.assertIn("note", actions)
+        self.assertNotIn("block-ip", actions)
+
+    def test_assets_errors_and_slow_reads_are_not_bulk(self):
+        lines = [combined("203.0.113.85", "/_next/static/chunks/%d.js" % n, sec=n, size=1_000_000) for n in range(60)]
+        lines += [combined("203.0.113.85", "/img/%d.jpg" % n, sec=60 + n, size=1_000_000) for n in range(60)]
+        lines += [combined("203.0.113.86", "/api/customers?page=%d" % n, 500, sec=n, size=1_000_000) for n in range(60)]
+        lines += [combined("203.0.113.87", "/api/customers?page=%d" % n, sec=n * 600, size=1_000_000) for n in range(60)]
+        by = by_ip(run(lines))
+        for ip in ("203.0.113.85", "203.0.113.86", "203.0.113.87"):
+            self.assertNotIn("bulk-download", by.get(ip, {"behaviours": {}})["behaviours"])
+
+    def test_bulk_threshold_comes_from_the_policy(self):
+        lines = [combined("203.0.113.88", "/api/export?id=%d" % n, sec=n, size=1_000_000) for n in range(12)]
+        cfg = dict(detect.DEFAULTS, ignore_nets=[], bulk_bytes=10_000_000)
+        rep = detect.analyse(lines, cfg=cfg, protected=[])
+        self.assertIn("bulk-download", by_ip(rep)["203.0.113.88"]["behaviours"])
+
+    def test_bulk_is_not_attributed_to_a_proxy(self):
+        lines = [combined("10.0.0.5", "/api/list?page=%d" % n, sec=n, ua="Mozilla/5.0 user-%d" % (n % 7),
+                          size=1_000_000) for n in range(260)]
+        for inc in run(lines)["incidents"]:
+            self.assertNotIn("bulk-download", inc["behaviours"])
+
+    def test_bytes_logged_by_the_app_are_counted(self):
+        lines = [json.dumps({"type": "log", "data": {
+            "timestampInMs": 1797760800000 + n * 1000, "requestId": "r%d" % n,
+            "message": json.dumps({"event": "export", "ip": "203.0.113.91", "status": 200,
+                                   "path": "/api/export", "bytes": 2_000_000})}}) for n in range(30)]
+        self.assertIn("bulk-download", by_ip(run(lines))["203.0.113.91"]["behaviours"])
+
+    def test_bulk_download_from_a_drain_that_sends_sizes(self):
+        lines = [json.dumps({"source": "edge", "requestId": "r%d" % n, "timestamp": 1797760800000 + n * 1000,
+                             "proxy": {"clientIp": "203.0.113.89", "method": "GET", "path": "/api/export?id=%d" % n,
+                                       "statusCode": 200, "responseByteSize": 2_000_000}}) for n in range(30)]
+        self.assertIn("bulk-download", by_ip(run(lines))["203.0.113.89"]["behaviours"])
+
+    def test_one_request_logged_twice_counts_its_bytes_once(self):
+        lines = [json.dumps({"source": src, "requestId": "r%d" % n, "timestamp": 1797760800000 + n * 1000,
+                             "proxy": {"clientIp": "203.0.113.92", "method": "GET", "path": "/api/export",
+                                       "statusCode": 200, "responseByteSize": 1_000_000}})
+                 for n in range(30) for src in ("edge", "lambda")]
+        inc = by_ip(run(lines)).get("203.0.113.92", {"behaviours": {}})
+        self.assertNotIn("bulk-download", inc["behaviours"])
+
+    def test_drain_takes_the_byte_count_the_app_logged(self):
+        lines = [json.dumps({"source": "lambda", "requestId": "r%d" % n, "timestamp": 1797760800000 + n * 1000,
+                             "message": json.dumps({"ip": "203.0.113.93", "bytes": 2_000_000}),
+                             "proxy": {"clientIp": "203.0.113.93", "method": "GET", "path": "/api/export",
+                                       "statusCode": 200}}) for n in range(30)]
+        self.assertEqual(by_ip(run(lines))["203.0.113.93"]["behaviours"], {"bulk-download": 60_000_000})
+
+    def test_logs_without_response_sizes_say_so(self):
+        rep = run([drain_request("198.51.100.92", "/", sec=n) for n in range(3)])
+        self.assertTrue(any("response size" in w for w in rep["warnings"]))
+        rep = run([combined("198.51.100.92", "/", sec=n) for n in range(3)])
+        self.assertFalse(any("response size" in w for w in rep["warnings"]))
+
+    def test_request_logs_as_the_cli_writes_them(self):
+        # the keys `vercel logs requests --json` writes (CLI 69.7.0): no client IP, no size
+        line = json.dumps({"type": "request", "data": {
+            "timestamp": "2026-12-20T10:00:00Z", "projectId": "prj_x", "requestId": "r1", "deploymentId": "dpl_x",
+            "environment": "production", "requestHostname": "shop.example.com", "requestPath": "/",
+            "requestMethod": "GET", "httpStatus": 200, "route": "/", "pathType": "static", "cacheResult": "MISS",
+            "edgeNetworkRegion": "gru1", "service": "web", "clientIpCountry": "BR",
+            "clientUserAgent": "sqlmap/1.8 (https://sqlmap.org)", "wafAction": "allow"}})
+        rep = run([line, json.dumps({"type": "summary", "hasMore": False})])
+        self.assertEqual(rep["input"]["records"], 1)
+        self.assertTrue(any("no client IP" in w for w in rep["warnings"]))
+        inc = by_ip(rep).get(None)
+        self.assertIsNotNone(inc)
+        self.assertIn("recon.scanner-ua", inc["rules"])
 
 
 class DrillSample(unittest.TestCase):

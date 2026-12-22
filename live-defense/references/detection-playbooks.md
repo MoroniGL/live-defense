@@ -22,7 +22,7 @@ records without an IP share one bucket (`source_ip: null`). The score adds up:
 |---|---|
 | each distinct rule that fired | its weight, once (300 identical sqlmap payloads count like one; variety counts) |
 | distinct sensitive paths probed | +5 for each one after the first, up to +30 |
-| behaviours | enumeration +30, bruteforce +40, flood +40, payload-diversity +30, param-discovery +30, host-enumeration +30 |
+| behaviours | enumeration +30, bruteforce +40, flood +40, payload-diversity +30, param-discovery +30, host-enumeration +30, bulk-download +30 |
 | volume of malicious requests | +1 per 10, up to +15 |
 | impact | reached_sink +20, possible_success +25, account takeover +60 |
 
@@ -109,6 +109,7 @@ for prompt injection) for the report.
 | `payload-diversity` | three or more injection classes from one source | typical of scanners and AI agents working through a list |
 | `param-discovery` | 25 or more distinct query names on one path (`param_discovery_min`), most of them sent once | arjun, x8 and ffuf in parameter mode send each name about once. A beacon repeats the same names and does not fire. Counted over the whole input for that source. Scores 30: low severity on its own |
 | `host-enumeration` | 20 or more distinct Host values in one window (`host_enum_min`), not counting `own_hosts` | vhost and subdomain fuzzing. Needs a host field in the records (Vercel `requestHostname`, or `$host` in an nginx log format). Scores 30: low severity on its own, reported and not blocked |
+| `bulk-download` | at least `bulk_bytes` (50 MB) of successful data responses to one source in one window | scraping, a walk through object ids or an export nobody asked for. Front-end assets, images and media do not count. Needs response sizes (nginx `combined` has them, `vercel logs requests` does not); without them `warnings` says so. Scores 30: low severity on its own |
 
 ## Campaigns
 
@@ -150,7 +151,8 @@ callback servers). In logs they differ from classic scanners:
 
 | Warning | Meaning | Do |
 |---|---|---|
-| "N of M records carry no client IP" | per-IP blocking is impossible from this source | switch to a log drain or request logs with IPs; meanwhile mitigate by pattern and rate limit |
+| "N of M records carry no client IP" | per-IP blocking is impossible from this source (`vercel logs requests` never carries it) | switch to a log drain or app logs with the IP; meanwhile mitigate by pattern and rate limit |
+| "no response sizes in these records" | `bulk-download` cannot run on this source | use a source with sizes, or log `bytes` on data routes |
 | "X sends N% of all requests … probably a proxy" | one address carries most traffic and at most 20% of its requests are hostile (`proxy_max_hostile_share`): a proxy, load balancer or CDN in front | fix attribution (real-IP settings, `x-vercel-forwarded-for`), add it to `[protected].ips`, never block it |
 | "X sends N% of all requests and M% of them are hostile … rotating its user agent" | a busy address whose traffic is mostly hostile, with many user agents: a scanner that rotates its UA, not infrastructure | treat it as an attacker: contain by pattern, or block; when it carries half the traffic or more, confirm it is not shared first (the incident carries a note) |
 | "N lines could not be parsed" | wrong or mixed format | check `--format` |
@@ -162,7 +164,7 @@ Detected per line, or forced with `--format`:
 | Format | Source |
 |---|---|
 | `vercel-drain` | Vercel Log Drain payloads (JSON array or NDJSON) |
-| `vercel-requests` | `vercel logs requests --json` |
+| `vercel-requests` | `vercel logs requests --json` (no client IP, no response size) |
 | `combined` | nginx and Apache "combined" access logs |
 | `jsonl` | JSON-lines access logs with common field names (`clientIp`, `remote_addr`, `path`, `status`, …) |
 | `app-json` | structured events the app prints with the client IP (`{"event":"login_failed","ip":…}`), found inside runtime and drain messages; detected automatically |
@@ -205,5 +207,7 @@ What the access logs do not show, and what covers it:
   cover it.
 - **Encoded payloads.** Base64 in JSON, GraphQL variables, compressed bodies.
 - **Host and query names.** `host-enumeration` needs a host field and `param-discovery` needs query strings in the records. A plain nginx `combined` log has neither; a `log_format` with `$host` shows vhost fuzzing.
+- **Volume.** `bulk-download` needs response sizes, skips images and video, and
+  does not add up a download spread over many sources or many windows.
 - **Sampling and retention.** If the log source is sampled, truncated or kept
   for an hour, detection inherits the gap.

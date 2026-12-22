@@ -65,4 +65,5 @@ flag_extensions = ["php", "asp", "aspx", "jsp", "cgi"]
 # own_hosts = ["example.com", "www.example.com"]  # your hostnames: never counted as vhost enumeration
 # param_discovery_min = 25       # distinct query names on one path, mostly sent once = parameter discovery
 # host_enum_min = 20             # distinct Host values in one window = vhost or subdomain enumeration
+# bulk_bytes = 50_000_000        # data one source may read in one window before it is reported
 # proxy_max_hostile_share = 0.2  # a busy shared address is a proxy only while this share or less is hostile

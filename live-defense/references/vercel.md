@@ -48,6 +48,11 @@ Function `message` lines share the `requestId`, so `detect.py` links an app
 error (a SQL syntax error, a template error) to the request that caused it
 and reports it as `reached_sink`.
 
+Volume detection (`bulk-download`) needs a response size. `detect.py` reads
+`proxy.responseByteSize` when a record has it; the example above does not
+show it, so check one real line, and if it is missing, log `bytes` from the
+app ([Runtime logs](#4-runtime-logs)).
+
 **Verify the signature before storing anything.** A forged drain lets anyone
 frame an innocent IP. Vercel signs the raw body with HMAC-SHA1 and the drain's
 secret, in `x-vercel-signature`:
@@ -67,18 +72,29 @@ drains in the dashboard, with the Vercel MCP `create_drain`, or the REST API
 
 ### 2. `vercel logs requests --json`
 
-CDN request records, one JSON object per line plus a final summary line
-(`detect.py` skips it):
+CDN request records, one `{"type":"request","data":{…}}` object per line plus a
+final summary line (`detect.py` skips it):
 
 ```bash
-vercel logs requests --environment production --since 15m --json > req.jsonl
+vercel logs requests --environment production --since 15m --limit 10000 --json > req.jsonl
 vercel logs requests --query 'httpStatus:403 AND wafAction:deny' --since 1h --json
 ```
 
-Each `data` object has `requestHostname`, `requestMethod`, `requestPath`,
-`httpStatus`, `wafAction`, `requestId`, `timestamp` and more; which fields and
-filters exist depends on the plan. If the records carry no client IP,
-`detect.py` says so, and containment falls back to patterns and rate limits.
+Two limits, checked against CLI 69.7.0:
+
+- Without `--limit` you get only the latest 100 requests (the maximum is
+  10000). For a busier window, page with `--next` or read a drain.
+- The `data` fields are fixed: `timestamp`, `projectId`, `requestId`,
+  `deploymentId`, `environment`, `requestHostname`, `requestPath`,
+  `requestMethod`, `httpStatus`, `route`, `pathType`, `cacheResult`,
+  `edgeNetworkRegion`, `service`, `clientIpCountry`, `clientUserAgent` and
+  `wafAction`. There is **no client IP and no response size**, and `--fields`
+  rejects any other name.
+
+So this source supports detection by user agent, path and status, with
+pattern rules and rate limits to contain. Blocking a source and spotting bulk
+downloads need a drain or app logs. Check on one real line whether
+`requestPath` keeps the query string; payload rules need it.
 
 ### 3. Firewall traffic and events
 
@@ -108,6 +124,10 @@ console.log(JSON.stringify({
   path: new URL(request.url).pathname,   // never log passwords, tokens or full bodies
 }));
 ```
+
+On data routes (lists, exports, downloads), also log an event with `ip`,
+`status`, `path` and `bytes` (for example `Buffer.byteLength(body)`): that is
+enough for `bulk-download`.
 
 Vercel attaches the request id to every line a function prints
 (`vercel logs --query 'requestId:"<id>"'` finds them), which is how
@@ -217,7 +237,8 @@ SK=.claude/skills/live-defense/scripts
 export LIVE_DEFENSE_POLICY="$PWD/live-defense.toml"
 export LIVE_DEFENSE_HEADLESS=1                   # no approvals, reverts or policy swaps
 # VERCEL_TOKEN comes from the service's environment file, never from the repo
-vercel logs requests --environment production --since 10m --json > .live-defense/req.jsonl
+# If you have a drain file, read it instead: this source has no client IP.
+vercel logs requests --environment production --since 10m --limit 10000 --json > .live-defense/req.jsonl
 python3 "$SK/respond.py" expire --execute >> .live-defense/cron.log 2>&1 || true
 rc=0
 python3 "$SK/detect.py" --fail-on high .live-defense/req.jsonl > .live-defense/incidents.json || rc=$?

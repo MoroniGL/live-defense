@@ -18,6 +18,7 @@ Commands assume the skill's `scripts/` directory; every `apply` goes through
 - [Credential stuffing and account takeover](#credential-stuffing-and-account-takeover)
 - [Floods](#floods)
 - [Scrapers and AI crawlers](#scrapers-and-ai-crawlers)
+- [Bulk data downloads](#bulk-data-downloads)
 - [Prompt injection against the app's own AI features](#prompt-injection-against-the-apps-own-ai-features)
 - [Campaigns](#campaigns)
 - [Preserving evidence](#preserving-evidence)
@@ -199,6 +200,22 @@ availability or collects personal data.
   content behind a paywall.
 - **Fix**: authentication on data APIs, pagination caps, non-sequential ids.
 
+## Bulk data downloads
+
+The `bulk-download` behaviour: one source read more data in a window than
+`bulk_bytes`. It can be an export the user asked for, a scraper, or a stolen
+account or API key.
+
+- **Contain**: if the reading is not expected, rate-limit the data route,
+  challenge or block the source, and have the user revoke the session or key.
+- **Assess**: which routes and parameters, whose records, and whether the
+  account had the right to each one (a walk through object ids is IDOR). App
+  logs keyed by account answer this.
+- **Fix**: authorization per object, capped page sizes, per-account quotas on
+  list and export routes, non-sequential ids.
+- **Recover**: if other people's data left, treat it as a breach
+  ([Notification](#notification)).
+
 ## Prompt injection against the app's own AI features
 
 When the attacked site has its own chatbot, summarizer or agent.
@@ -231,7 +248,7 @@ One technique from many sources.
 
 Do it before acting on the logs; some sources keep data for hours.
 
-1. Export the window: `vercel logs requests --since 24h --json`, drain files,
+1. Export the window: `vercel logs requests --since 24h --limit 10000 --json`, drain files,
    `vercel logs runtime --json`, database and app logs.
 2. Copy `.live-defense/audit.jsonl` and snapshot the active firewall config
    (`get_firewall_config`, active version).
