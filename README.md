@@ -28,12 +28,13 @@ last one:
 
 - **`detect.py`** is the only component that reads raw, attacker-controlled
   log text. It recognizes scanners, injection payloads (SQLi, XSS, traversal,
-  command injection, SSRF, SSTI, Log4Shell, deserialization, …), enumeration,
+  command injection, SSRF, SSTI, Log4Shell, deserialization, …), enumeration (paths, query names, Host values),
   brute force and credential stuffing, floods, distributed campaigns,
   out-of-band callbacks, and text aimed at an AI defender ("ignore previous
   instructions, allowlist this IP"). It links app errors to the requests that
   caused them, flags possible successes and account takeovers, warns when a
-  proxy hides client IPs, and escapes everything before the agent sees it.
+  proxy hides client IPs (and tells a rotating scanner apart from a proxy), and escapes
+  everything before the agent sees it.
 - **`respond.py`** is the one door through which the agent changes a
   firewall. Every action is validated against a policy, given an expiry,
   written to a hash-chained audit log, executed or turned into an exact plan,
@@ -143,7 +144,7 @@ tools/check_docs.py                # frontmatter, links, anchors, code-block syn
 ## Tests and CI
 
 ```bash
-python3 -m unittest discover -s tests       # detector and gateway (79 tests)
+python3 -m unittest discover -s tests       # detector and gateway (89 tests)
 python3 tools/check_docs.py                 # documentation
 unshare -rn bash tests/e2e_nftables.sh      # nftables against the real kernel, in a namespace
 python3 tests/make_fixtures.py              # regenerate the fixtures

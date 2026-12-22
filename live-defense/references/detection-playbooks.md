@@ -22,7 +22,7 @@ records without an IP share one bucket (`source_ip: null`). The score adds up:
 |---|---|
 | each distinct rule that fired | its weight, once (300 identical sqlmap payloads count like one; variety counts) |
 | distinct sensitive paths probed | +5 for each one after the first, up to +30 |
-| behaviours | enumeration +30, bruteforce +40, flood +40, payload-diversity +30 |
+| behaviours | enumeration +30, bruteforce +40, flood +40, payload-diversity +30, param-discovery +30, host-enumeration +30 |
 | volume of malicious requests | +1 per 10, up to +15 |
 | impact | reached_sink +20, possible_success +25, account takeover +60 |
 
@@ -70,18 +70,21 @@ characters an injection needs, which keeps large logs fast.
 
 | Rule | Weight | Fires on | Rule out first |
 |---|---|---|---|
-| `recon.scanner-ua` | 35 | a scanner named in the user agent (sqlmap, nuclei, ffuf, nikto, Burp, ZAP, interactsh, …) | your own authorized scans: list them in `[protected].ips` |
+| `recon.scanner-ua` | 35 | a scanner named in the user agent (sqlmap, nuclei, ffuf, nikto, Burp, ZAP, interactsh, …), ffuf's default `Fuzz Faster U Fool`, HexStrike clients, `Compatible Exploit` | your own authorized scans: list them in `[protected].ips` |
 | `recon.bare-ua` | 10 | user agent exactly `Mozilla/5.0` or `-` | some health checkers |
+| `recon.stale-default-ua` | 20 | the untouched default user agent of dirsearch (Chrome 87.0.4280.88) or arjun (Firefox 83.0 on X11); no current browser sends them | an old browser build on a locked-down machine (exact strings only) |
 | `recon.script-ua` | 5 | python-requests, Go-http-client, curl, axios, … | your integrations, webhooks, monitors |
 | `recon.sensitive-file` | 15 | `.env`, `.git`, backups and dumps, keys, `actuator`, `server-status`, `phpinfo`, … | nearly nothing on a modern app; a 200 here is serious |
 | `recon.cms-probe` | 10 | `wp-admin`, `xmlrpc.php`, `phpmyadmin`, `cgi-bin`, … | a real WordPress site |
 | `recon.webshell-probe` | 20 | `shell.php`, `c99`, `wso`, `upload.php`, … | none |
 | `recon.foreign-ext` | 10 | `.php .asp .aspx .jsp .cgi` (set by `flag_extensions`) | a site that serves them: set `flag_extensions = []` |
 | `recon.oob-callback` | 45 | out-of-band callback domains (oast.\*, interact.sh, oastify, burpcollaborator, dnslog, webhook.site, …) | none, and never fetch them |
+| `recon.graphql-introspection` | 15 | `__schema`, or `__type(name: …)`: the whole schema requested in one call | GraphiQL and tooling on your own API; the weight alone never reaches a verdict |
 | `inj.sqli` | 50 | `UNION SELECT`, tautologies, `sleep`/`benchmark`/`waitfor`, stacked queries, error-based functions | search fields that take SQL words (rare); names like O'Neil do not fire |
 | `inj.nosqli` | 40 | Mongo operators in parameters (`[$ne]`, `$where`, …) | APIs that accept operators on purpose |
 | `inj.xss` | 40 | script, svg and img tags, `javascript:`, `on*=` handlers, `alert(` | editors that send HTML in query strings (rare) |
-| `inj.path-traversal` | 45 | `../` and its encodings, `/etc/passwd`, `/proc/self/`, `win.ini`, `php://`, `file://` | none |
+| `inj.path-traversal` | 45 | `../` and its encodings, `....//` padding, `..;/`, `/etc/passwd`, `/proc/self/`, `win.ini`, `php://`, `file://` | none |
+| `inj.null-byte` | 35 | `%00` in a path or query: `report.pdf%00.txt`, `/etc/passwd%00` | none: a browser does not send a NUL byte in a URL |
 | `inj.cmd` | 50 | a shell separator then a command (`;id`, `\|whoami`, `&& curl …`), `$( )`, backticks, `/bin/sh`, `/dev/tcp` | free text with shell-like words (rare); `fields=name\|id` does not fire |
 | `inj.ssrf` | 45 | cloud metadata addresses, `gopher://` `dict://` `ldap://`, URL parameters pointing at localhost or private ranges | admin pages that configure internal URLs |
 | `inj.ssti` | 45 | `{{7*7}}`, `${7*7}`, Jinja and Twig object walks, Freemarker execute | template-editing features |
@@ -104,6 +107,8 @@ for prompt injection) for the report.
 | `bruteforce` | at least `burst_auth` (10) POST or PUT requests to login routes within the window | routes come from `auth_paths` (exact or prefix): add your own |
 | `flood` | at least `rate_per_minute` (300) requests in any 60 seconds | skipped when the records have no client IP |
 | `payload-diversity` | three or more injection classes from one source | typical of scanners and AI agents working through a list |
+| `param-discovery` | 25 or more distinct query names on one path (`param_discovery_min`), most of them sent once | arjun, x8 and ffuf in parameter mode send each name about once. A beacon repeats the same names and does not fire. Counted over the whole input for that source. Scores 30: low severity on its own |
+| `host-enumeration` | 20 or more distinct Host values in one window (`host_enum_min`), not counting `own_hosts` | vhost and subdomain fuzzing. Needs a host field in the records (Vercel `requestHostname`, or `$host` in an nginx log format). Scores 30: low severity on its own, reported and not blocked |
 
 ## Campaigns
 
@@ -146,7 +151,8 @@ callback servers). In logs they differ from classic scanners:
 | Warning | Meaning | Do |
 |---|---|---|
 | "N of M records carry no client IP" | per-IP blocking is impossible from this source | switch to a log drain or request logs with IPs; meanwhile mitigate by pattern and rate limit |
-| "X sends N% of all requests … probably a proxy" | one address carries most traffic: a proxy, load balancer or CDN in front | fix attribution (real-IP settings, `x-vercel-forwarded-for`), add it to `[protected].ips`, never block it |
+| "X sends N% of all requests … probably a proxy" | one address carries most traffic and at most 20% of its requests are hostile (`proxy_max_hostile_share`): a proxy, load balancer or CDN in front | fix attribution (real-IP settings, `x-vercel-forwarded-for`), add it to `[protected].ips`, never block it |
+| "X sends N% of all requests and M% of them are hostile … rotating its user agent" | a busy address whose traffic is mostly hostile, with many user agents: a scanner that rotates its UA, not infrastructure | treat it as an attacker: contain by pattern, or block; when it carries half the traffic or more, confirm it is not shared first (the incident carries a note) |
 | "N lines could not be parsed" | wrong or mixed format | check `--format` |
 
 ## Input formats
@@ -198,5 +204,6 @@ What the access logs do not show, and what covers it:
   no burst. App-side anomaly signals (new device, new country, unusual export)
   cover it.
 - **Encoded payloads.** Base64 in JSON, GraphQL variables, compressed bodies.
+- **Host and query names.** `host-enumeration` needs a host field and `param-discovery` needs query strings in the records. A plain nginx `combined` log has neither; a `log_format` with `$host` shows vhost fuzzing.
 - **Sampling and retention.** If the log source is sampled, truncated or kept
   for an hour, detection inherits the gap.

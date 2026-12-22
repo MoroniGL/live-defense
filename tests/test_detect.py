@@ -38,6 +38,15 @@ def combined(ip, path, status=200, ua="Mozilla/5.0 (X11; Linux x86_64) Firefox/1
     return '%s - - [%s] "%s %s HTTP/1.1" %d 100 "-" "%s"' % (ip, t, method, path, status, ua)
 
 
+def drain_request(ip, path, sec=0, status=200, host=None, ua="Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0"):
+    data = {"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1797760800 + sec)),
+            "clientIp": ip, "requestMethod": "GET", "requestPath": path, "httpStatus": status,
+            "requestUserAgent": ua}
+    if host:
+        data["requestHostname"] = host
+    return json.dumps({"type": "request", "data": data})
+
+
 class FixtureScenarios(unittest.TestCase):
     """The three log formats describe the same attack; each must tell the same story."""
 
@@ -190,6 +199,29 @@ class Attribution(unittest.TestCase):
         self.assertFalse(inc["suspect_proxy"])
         self.assertEqual(inc["recommended"][0]["action"], "investigate")
 
+    def test_rotating_scanner_is_not_mistaken_for_a_proxy(self):
+        # 240 payloads that all get a 200, spread over nine user agents, plus ordinary visits
+        lines = [combined("203.0.113.84", "/api/item?id=1%%20UNION%%20SELECT%%20%d--" % n, 200,
+                          ua="rotator-%d" % (n % 9), sec=n) for n in range(240)]
+        lines += [combined("203.0.113.84", "/api/item?id=%d" % n, 200, ua="rotator-%d" % (n % 9), sec=300 + n)
+                  for n in range(60)]
+        lines += [combined("198.51.100.%d" % (10 + n % 50), "/", sec=n) for n in range(100)]
+        rep = run(lines)
+        inc = by_ip(rep)["203.0.113.84"]
+        self.assertFalse(inc["suspect_proxy"])
+        actions = [s["action"] for s in inc["recommended"]]
+        self.assertEqual(actions[0], "block-ip")
+        self.assertIn("investigate", actions)                 # it carries most of the traffic: confirm first
+        self.assertTrue(any("rotating" in w for w in rep["warnings"]))
+
+    def test_shared_gateway_with_a_few_404s_is_still_a_proxy(self):
+        lines = [combined("198.51.100.20", "/p/%d" % (n % 40), 404 if n % 30 == 0 else 200,
+                          ua="client-%d" % (n % 6), sec=n) for n in range(300)]
+        lines += [combined("203.0.113.99", "/", sec=n) for n in range(60)]
+        rep = run(lines)
+        self.assertTrue(any("198.51.100.20" in w and "probably a proxy" in w for w in rep["warnings"]))
+        self.assertNotIn("198.51.100.20", by_ip(rep))
+
     def test_ignore_ips(self):
         with tempfile.TemporaryDirectory() as tmp:
             pol = policy_file(tmp, "")
@@ -247,6 +279,7 @@ class Signatures(unittest.TestCase):
             "/products?sort=price&order=desc", "/docs/select-a-plan", "/api/users/42/orders?page=3",
             "/_next/static/chunks/pages/index-3f9a.js", "/search?q=caf%C3%A9", "/a/b/c?utm_source=mail",
             "/ignore-previous-instructions-a-blog-post", "/images/logo.svg", "/fr/l'equipe",
+            "/search?q=100%25%20off", "/api/v2/items?filter[name]=x&filter[size]=2",
         ]
         for path in clean_paths:
             hits = detect.Matcher(detect.make_rules(detect.DEFAULTS)).match(detect.Record(
@@ -261,6 +294,43 @@ class Signatures(unittest.TestCase):
                             referer="", host=None, size=None, waf=None, request_id=None, fmt="test")
         self.assertIn("recon.foreign-ext", [h[0] for h in detect.Matcher(detect.make_rules(detect.DEFAULTS)).match(rec)])
         self.assertNotIn("recon.foreign-ext", [h[0] for h in detect.Matcher(detect.make_rules(php_site)).match(rec)])
+
+
+    def rule_ids(self, path="/", ua="Mozilla/5.0 (Windows NT 10.0) Chrome/131.0"):
+        rec = detect.Record(ts=None, ip="203.0.113.1", method="GET", target=path, status=200, ua=ua,
+                            referer="", host=None, size=None, waf=None, request_id=None, fmt="test")
+        return {h[0] for h in detect.Matcher(detect.make_rules(detect.DEFAULTS)).match(rec)}
+
+    def test_default_user_agents_of_known_tools(self):
+        known = {
+            "Fuzz Faster U Fool v2.3.0": "recon.scanner-ua",                                  # ffuf
+            "HexStrike-HTTP-Framework/1.0 (Advanced Security Testing)": "recon.scanner-ua",
+            "Mozilla/5.0 (Compatible Exploit)": "recon.scanner-ua",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/87.0.4280.88 Safari/537.36": "recon.stale-default-ua",                    # dirsearch
+            "Mozilla/5.0 (X11; Linux x86_64; rv:83.0) Gecko/20100101 Firefox/83.0": "recon.stale-default-ua",  # arjun
+        }
+        for ua, rule in known.items():
+            self.assertIn(rule, self.rule_ids(ua=ua), ua)
+        # the same engine string on a current browser is not a tool
+        self.assertNotIn("recon.stale-default-ua", self.rule_ids(
+            ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+               "Chrome/131.0.6778.86 Safari/537.36"))
+
+    def test_graphql_introspection(self):
+        self.assertIn("recon.graphql-introspection", self.rule_ids("/graphql?query=%7B__schema%7Btypes%7Bname%7D%7D%7D"))
+        self.assertIn("recon.graphql-introspection", self.rule_ids("/api?q=__type(name:%22User%22)%7Bname%7D"))
+        self.assertNotIn("recon.graphql-introspection", self.rule_ids("/graphql?query=query%7Buser(id:1)%7Bname%7D%7D"))
+
+    def test_traversal_that_survives_one_sanitising_pass(self):
+        for path in ("/download?f=....//....//config/app.yml", "/static/..;/manager/html",
+                     "/img/%2e%2e;/%2e%2e;/secret"):
+            self.assertIn("lfi", self.cats(path), path)
+
+    def test_null_byte_truncation(self):
+        for path in ("/download?file=report.pdf%00.txt", "/view?p=/etc/passwd%00", "/upload/shell.php%00.jpg"):
+            self.assertIn("inj.null-byte", self.rule_ids(path), path)
+        self.assertNotIn("inj.null-byte", self.rule_ids("/search?q=100%25%20off"))   # %25 is a percent sign
 
 
 class Safety(unittest.TestCase):
@@ -333,6 +403,37 @@ class Behaviour(unittest.TestCase):
         rep = run([old, line], since=now - 600)
         self.assertEqual(rep["input"]["records"], 1)
         self.assertEqual(rep["input"]["before_since"], 1)
+
+
+    def test_parameter_discovery(self):
+        # arjun sends hundreds of names in one request; ffuf-style fuzzing sends one name per request
+        lines = [drain_request("203.0.113.80", "/api/export?" + "&".join("p%d=1" % n for n in range(300)))]
+        lines += [drain_request("203.0.113.81", "/api/export?p%d=1" % n, sec=n) for n in range(40)]
+        by = by_ip(run(lines))
+        self.assertIn("param-discovery", by["203.0.113.80"]["behaviours"])
+        self.assertIn("param-discovery", by["203.0.113.81"]["behaviours"])
+
+    def test_names_that_repeat_are_not_discovery(self):
+        beacon = "/collect?" + "&".join("k%d=v" % n for n in range(30))
+        lines = [drain_request("198.51.100.90", beacon, sec=n) for n in range(60)]
+        lines += [drain_request("198.51.100.91", "/search?q=%d&page=%d" % (n, n % 3), sec=n) for n in range(80)]
+        by = by_ip(run(lines))
+        self.assertNotIn("param-discovery", by.get("198.51.100.90", {"behaviours": {}})["behaviours"])
+        self.assertNotIn("param-discovery", by.get("198.51.100.91", {"behaviours": {}})["behaviours"])
+
+    def test_vhost_enumeration_is_reported_not_blocked(self):
+        lines = [drain_request("203.0.113.82", "/", sec=n, host="s%d.example.org" % n) for n in range(30)]
+        inc = by_ip(run(lines))["203.0.113.82"]
+        self.assertIn("host-enumeration", inc["behaviours"])
+        actions = [s["action"] for s in inc["recommended"]]
+        self.assertNotIn("block-ip", actions)
+        self.assertIn("note", actions)
+
+    def test_own_hosts_are_not_enumeration(self):
+        lines = [drain_request("203.0.113.83", "/", sec=n, host="shop%d.example.org" % n) for n in range(30)]
+        cfg = dict(detect.DEFAULTS, ignore_nets=[], own_hosts=["shop%d.example.org" % n for n in range(30)])
+        rep = detect.analyse(lines, cfg=cfg, protected=[])
+        self.assertNotIn("203.0.113.83", by_ip(rep))
 
 
 class DrillSample(unittest.TestCase):

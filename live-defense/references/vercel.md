@@ -131,7 +131,9 @@ App-side logging of rejected input closes most of that gap.
   proxy, meaning everyone**. Block at the outer proxy instead, and add its
   ranges to `[protected].ips`.
 - `detect.py` flags a single address carrying most of the traffic with many
-  user agents (`suspect_proxy`). The gateway refuses internal and protected
+  user agents and mostly clean requests (`suspect_proxy`). A busy address with
+  mostly hostile requests is treated as an attacker, not a proxy. The gateway
+  refuses internal and protected
   addresses.
 
 ## Containment primitives

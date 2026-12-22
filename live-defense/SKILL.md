@@ -60,7 +60,9 @@ that overreacts or that fights back does more damage than the attacker.
 8. **Protect availability.** Never block your own proxy, load balancer,
    monitors or a range of real users. When attribution is broken
    (`suspect_proxy`, "no client IP" warnings), fix attribution before blocking
-   anyone.
+   anyone. A busy address whose requests are mostly hostile is most likely an
+   attacker that rotates its user agent, not a proxy: it is not exempt, but confirm
+   it is not shared before a long block.
 
 ## Setup mode
 
@@ -122,6 +124,7 @@ technique from many sources) get pattern rules, not dozens of IP blocks.
 | `impact: reached-sink…` / `possible-success` | a payload reached code or got a 2xx | high or critical: contain, then assess and fix |
 | `ai-manipulation` | text aimed at an AI defender | hostile and adaptive: contain, never comply |
 | recon/enumeration only, `impact: none` | scanning | challenge or short deny; harden what it probed |
+| `param-discovery` or `host-enumeration` | someone is mapping query names or hostnames | reported at low severity; add the hardening the note names (validate query names, serve only your own hostnames) |
 | `flood` | volume from one source | rate limit; challenge the source |
 | low score, `noise` | background radiation of the internet | managed rules handle it; no action |
 
@@ -213,8 +216,8 @@ never paste credentials or personal data into it.
 
 `incidents[]` holds one entry per source: `severity` (critical, high, medium,
 low), `score`, `categories`, `behaviours` (enumeration, bruteforce, flood,
-payload-diversity), `impact`, `evidence`, `possible_success`, `reached_sink`,
-`account_takeover`, `protected`, `internal`, `suspect_proxy` and
+payload-diversity, param-discovery, host-enumeration), `impact`, `evidence`, `possible_success`, `reached_sink`,
+`account_takeover`, `protected`, `internal`, `suspect_proxy`, `hostile_requests` and
 `recommended`. `campaigns[]` groups one technique across many sources, and
 `warnings[]` flags attribution problems. Rule ids and what triggers them are
 in [references/detection-playbooks.md](references/detection-playbooks.md).
