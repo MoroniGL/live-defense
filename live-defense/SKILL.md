@@ -1,7 +1,7 @@
 ---
 name: live-defense
 description: "Live, defensive incident response for a website or API that is under attack now or must be watched: reads access, CDN and WAF logs (Vercel first-class, also nginx and JSON logs), detects scanners, injection, credential stuffing, floods and autonomous AI attack agents, contains them with expiring, policy-checked firewall actions through a gateway script (IP blocks, rate limits, WAF rules, attack mode), checks whether the attack succeeded, fixes the exploited flaw and writes an incident report. Use it whenever the user says a site or app is being attacked, hacked, scanned, brute-forced or flooded, asks to monitor or protect it live, wants an agent that defends while attacks happen, asks to block an IP or attacker, to read Vercel or WAF logs for attacks, or to set up automated incident response, including requests in Portuguese such as estão atacando meu site, monitorar e defender ao vivo, bloquear esse IP or resposta a incidente. Defensive only: it never attacks back."
-license: MIT
+license: PolyForm Strict 1.0.0 (see LICENSE)
 compatibility: "Python 3.11+. Vercel MCP server, Vercel CLI or a Vercel token to contain on Vercel; nftables or manual mode elsewhere. Detection alone works on any log file."
 metadata:
   version: "1"

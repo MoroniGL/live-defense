@@ -86,6 +86,9 @@ mkdir -p .claude/skills
 cp -r /tmp/live-defense/live-defense .claude/skills/
 ```
 
+Do not commit that copy to a repository that others can read: the
+[license](LICENSE) does not let you pass copies on.
+
 Requires Python 3.11+ (standard library only). To act on Vercel: the Vercel MCP
 server, the Vercel CLI, or a `VERCEL_TOKEN`.
 
@@ -125,6 +128,7 @@ python3 live-defense/scripts/respond.py check block-ip 203.0.113.20 --mode deny 
 ```text
 live-defense/
 ├── SKILL.md                       # ground rules, setup, watch and respond modes
+├── LICENSE                        # the license, installed along with the skill
 ├── scripts/
 │   ├── detect.py                  # watcher: logs → scored, sanitized incidents
 │   └── respond.py                 # gateway: policy, expiry, audit log, executors
@@ -162,4 +166,12 @@ synthetic traffic only.
 
 ## License
 
-MIT
+[PolyForm Strict 1.0.0](LICENSE). You may use live-defense for noncommercial
+purposes, such as personal projects without a commercial aim, study and
+research. You may not pass copies on, sell it, or change it. This is a summary,
+the license is what counts. For anything else, commercial use included, ask the
+author.
+
+What the skill writes into your own project from its templates and examples (the
+policy, firewall rules, scripts, incident reports) is yours to use and change
+there.
