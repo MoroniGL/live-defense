@@ -219,10 +219,13 @@ never paste credentials or personal data into it.
 
 ## Reading detect.py output
 
-`incidents[]` holds one entry per source: `severity` (critical, high, medium,
-low), `score`, `categories`, `behaviours` (enumeration, bruteforce, flood,
-payload-diversity, param-discovery, host-enumeration, bulk-download), `impact`, `evidence`, `possible_success`, `reached_sink`,
-`account_takeover`, `protected`, `internal`, `suspect_proxy`, `hostile_requests` and
+`incidents[]` holds one entry per source and day (with IPv6 a source is a `/64`;
+without client IPs there is one entry per kind of attack): `severity` (critical,
+high, medium, low), `score`, `categories`, `behaviours` (enumeration, bruteforce,
+flood, payload-diversity, param-discovery, host-enumeration, bulk-download),
+`impact`, `evidence`, `possible_success`, `reached_sink`, `account_takeover`,
+`protected`, `internal`, `suspect_proxy`, `hostile_requests`, `last_let_through`
+(the last request that nobody turned away: does it go on after your answer?) and
 `recommended`. `campaigns[]` groups one technique across many sources, and
 `warnings[]` flags attribution and coverage problems. Rule ids and what triggers them are
 in [references/detection-playbooks.md](references/detection-playbooks.md).

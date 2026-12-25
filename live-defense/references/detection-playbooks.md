@@ -99,6 +99,27 @@ characters an injection needs, which keeps large logs fast.
 Each incident also carries `attack_ids` (MITRE ATT&CK, and ATLAS AML.T0051
 for prompt injection) for the report.
 
+The rules read the first 16,384 characters of an address, a user agent and a
+referer; no ordinary server takes more. They are written so that no text keeps
+them busy for long. Whoever adds one checks that too: a repetition that can
+start at every character and then runs over all the others (`\s*x`) turns one
+long request into seconds of work.
+
+## Incidents
+
+- One source is one incident a day. With IPv6 a source is the `/64`, because
+  one customer can use another address of it for every request; an incident that
+  saw only one address names that address, and keeps the same id.
+- Records without an address cannot be told apart, so each kind of attack in
+  them is an incident of its own.
+- `severity` is at most medium for fewer than five malicious requests that got
+  neither a 2xx nor an error of the server: every site sees these all day. Not
+  so for text that is meant for a logger or an AI (`inj.log4shell`,
+  `meta.ai-manipulation`): it works where it is kept.
+- `last_let_through` is the time of the last request that counts against the
+  source and that nobody turned away (firewall, 403, 429, 444). After an answer
+  it tells whether the attack goes on.
+
 ## Behaviours
 
 | Behaviour | Fires when (defaults) | Notes |
@@ -156,6 +177,7 @@ callback servers). In logs they differ from classic scanners:
 | "X sends N% of all requests … probably a proxy" | one address carries most traffic and at most 20% of its requests are hostile (`proxy_max_hostile_share`): a proxy, load balancer or CDN in front | fix attribution (real-IP settings, `x-vercel-forwarded-for`), add it to `[protected].ips`, never block it |
 | "X sends N% of all requests and M% of them are hostile … rotating its user agent" | a busy address whose traffic is mostly hostile, with many user agents: a scanner that rotates its UA, not infrastructure | treat it as an attacker: contain by pattern, or block; when it carries half the traffic or more, confirm it is not shared first (the incident carries a note) |
 | "N lines could not be parsed" | wrong or mixed format | check `--format` |
+| "the times in N records do not say their time zone. They are read as UTC-03:00 …" | with `--since`: the newest of these times would be hours away from now, and fits a time zone | write the zone into the log, or UTC |
 
 ## Input formats
 
@@ -165,9 +187,17 @@ Detected per line, or forced with `--format`:
 |---|---|
 | `vercel-drain` | Vercel Log Drain payloads (JSON array or NDJSON) |
 | `vercel-requests` | `vercel logs requests --json` (no client IP, no response size) |
-| `combined` | nginx and Apache "combined" access logs |
-| `jsonl` | JSON-lines access logs with common field names (`clientIp`, `remote_addr`, `path`, `status`, …) |
+| `combined` | nginx and Apache "combined" access logs, also with the name of the site in front (`vhost_combined`) |
+| `jsonl` | JSON-lines access logs with common field names (`clientIp`, `remote_addr`, `path`, `status`, …), also those of Caddy, Traefik, pino, Cloudflare Logpush and the load balancers of Google Cloud |
+| `logfmt` | `key=value` lines with a path and a method or a status, such as those of Heroku's router; detected automatically |
+| `uvicorn` | the access lines uvicorn prints; they have no time; detected automatically |
 | `app-json` | structured events the app prints with the client IP (`{"event":"login_failed","ip":…}`), found inside runtime and drain messages; detected automatically |
+
+What Docker (`docker logs -t`, `docker compose logs`, its JSON files), `kubectl
+logs --prefix`, pm2, journald and syslog put in front of a line is taken off.
+Nothing else is: a request in the middle of a line may be text that a visitor
+wrote, with the address of somebody else in it. Such a line counts as one that
+could not be parsed.
 
 ## Tuning the detect section
 

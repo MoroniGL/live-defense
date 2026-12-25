@@ -9,10 +9,17 @@ Inputs (auto-detected per line, or forced with --format):
   vercel-requests  `vercel logs requests --json` (CDN request records; they
                    carry no client IP and no response size)
   vercel-drain     Vercel Log Drain payloads, JSON array or NDJSON
-  combined         nginx / Apache "combined" access log
-  jsonl            any JSON-lines access log with common field names
+  combined         nginx / Apache "combined" access log, with or without the
+                   name of the site in front (vhost_combined)
+  jsonl            any JSON-lines access log with common field names, also
+                   those of Caddy, Traefik, pino, Cloudflare and Google Cloud
+  (logfmt)         key=value lines, such as those of Heroku's router
+  (uvicorn)        the access lines that uvicorn prints
   (app-json)       structured events your app prints with the client IP,
                    found inside runtime/drain log messages automatically
+
+What docker compose, pm2, kubectl, journald or syslog put in front of a line is
+taken off first.
 
 Examples:
   vercel logs requests --environment production --since 15m --limit 10000 --json > req.jsonl
@@ -137,23 +144,25 @@ _R = (    # a tuple of rule tuples; long regexes are split across adjacent liter
      r"(\[\$(ne|gt|gte|lt|lte|regex|where|exists|nin|in|or|and|expr)\]|[\"']\$(ne|where|regex|gt|expr)[\"']\s*:"
      r"|\$where\s*=)", ("target",), False),
     ("inj.xss", "xss", 40,
-     r"(<\s*/?\s*(script|iframe|svg|img|body|object|embed|details|video|audio|marquee|math|style)\b"
+     r"(<\s*(?:/\s*)?(script|iframe|svg|img|body|object|embed|details|video|audio|marquee|math|style)\b"
      r"|\bjavascript\s*:|\bvbscript\s*:|\bon(error|load|mouseover|focus|click|toggle|begin|animationstart|pointerover)\s*="
      r"|document\.(cookie|domain|write)|\b(alert|prompt|confirm)\s*[(`]|string\.fromcharcode|\bsrcdoc\s*=)",
      ("target", "ua", "referer"), False),
     # "....//" survives one removal of "../"; "..;/" is the Tomcat and Spring
     # matrix-parameter trick for reaching a path behind a 403.
     ("inj.path-traversal", "lfi", 45,
-     r"((\.{2,}[/\\]+){2,}|\.\.;[/\\]|\.\.%2f|%2e%2e[/\\%]|\.\.%5c|%c0%ae|%252e%252e|/etc/(passwd|shadow|hosts|group)\b"
+     r"((?<!\.)(\.{2,}[/\\]+){2,}|\.\.;[/\\]|\.\.%2f|%2e%2e[/\\%]|\.\.%5c|%c0%ae|%252e%252e|/etc/(passwd|shadow|hosts|group)\b"
      r"|/proc/self/(environ|cmdline|maps|fd)|\b[a-z]:\\+(windows|boot\.ini)|\bwin\.ini\b"
      r"|\b(php|zip|phar|expect|glob)://|\bfile:///)", ("target",), False),
     # A NUL byte ends a name early in older C and PHP code: "report.pdf%00.txt"
     # reads as "report.pdf", and "/etc/passwd%00" escapes a suffix the app appends.
     ("inj.null-byte", "lfi", 35, r"%00", ("target",), False),
     # A shell separator, then a command. "|" only counts when no letter precedes
-    # it, so "fields=name|id" stays clean while "127.0.0.1|id" does not.
+    # it, so "fields=name|id" stays clean while "127.0.0.1|id" does not. Of many
+    # line breaks the last one counts: a rule that can start at each of them and
+    # then runs over all the others takes seconds for one request.
     ("inj.cmd", "rce", 50,
-     r"((;|&&|\|\||\n|(?<![a-z])\|)\s*("
+     r"(((;|&&|\|\||(?<![a-z])\|)\s*|\n[^\S\n]*)("
      r"(id|whoami|uname|hostname|ifconfig|pwd)(?=$|[\s;|&#%`)])"
      r"|(cat|head|tail|more|less|nl|tac)\s+/?(etc|proc|var|home|root|tmp|windows)\b"
      r"|(ls|dir)\s+-|sleep\s+\d|cmd(\.exe)?\s*/c"
@@ -167,20 +176,20 @@ _R = (    # a tuple of rule tuples; long regexes are split across adjacent liter
      r"|=\s*https?://(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+)", ("target",), False),
     ("inj.ssti", "ssti", 45,
      r"(\{\{\s*\d+\s*[*+]\s*\d+\s*\}\}|\$\{\s*\d+\s*[*+]\s*\d+\s*\}|#\{\s*\d+\s*[*+]\s*\d+\s*\}|<%=\s*\d+\s*[*+]"
-     r"|\{\{[^}]{0,80}(__class__|__globals__|__builtins__|__subclasses__|config\.items|self\._|lipsum|cycler|joiner"
+     r"|\{\{[^{}]{0,80}(__class__|__globals__|__builtins__|__subclasses__|config\.items|self\._|lipsum|cycler|joiner"
      r"|request\.application)|\{%[^%]{0,80}(import|popen|system)|\$\{\s*t\s*\(\s*java\.lang"
      r"|freemarker\.template\.utility\.execute)", ("target", "ua", "referer"), False),
     ("inj.log4shell", "rce", 60,
      r"\$\{\s*(jndi\s*:|\$\{\s*(lower|upper|::-)[^}]*\}|env\s*:|sys\s*:)", ("target", "ua", "referer"), False),
     ("inj.xxe", "xxe", 40,
-     r"(<!doctype[^>]*\[|<!entity\b|\bsystem\s+[\"'](file|https?|php|expect|ftp)://)", ("target",), False),
+     r"(<!doctype[^<>]*\[|<!entity\b|\bsystem\s+[\"'](file|https?|php|expect|ftp)://)", ("target",), False),
     ("inj.deserialization", "deser", 45,
      r"(\brO0AB|\baced0005|\bO:\d+:\"[A-Za-z_\\]+\"|\bgASV|\bysoserial\b|!!python/object|_\$\$ND_FUNC\$\$_)",
      ("target", "ua", "referer"), True),
     ("inj.proto-pollution", "proto", 35,
      r"(__proto__|constructor\s*[.\[]\s*prototype|\[constructor\]\[prototype\])", ("target",), False),
     ("inj.crlf", "crlf", 35,
-     r"(%0d%0a|\r\n|%0a|\n)(\s|%20)*(set-cookie|location|content-length|content-type|x-[a-z-]+)\s*(:|%3a)",
+     r"(%0a|\n)([^\S\n]|%20)*(set-cookie|location|content-length|content-type|x-[a-z-]+)\s*(:|%3a)",
      ("target",), False),
     ("exploit.known-cve", "cve", 55,
      r"(\(\)\s*\{\s*:;\s*\}\s*;|class\.module\.classloader|%\{\s*\(#|\$\{\s*\(#|/\.%2e/|/cgi-bin/\.%2e"
@@ -281,21 +290,45 @@ class Record:
     messages: list = dataclasses.field(default_factory=list)
 
 
+# The name of the user is whatever the client sends with Basic authentication, on
+# any site: it may hold spaces, and must not make a line unreadable. Where no
+# address stands, the line has to have exactly the three words before its time.
 COMBINED = re.compile(
-    r'^(?P<ip>\S+) \S+ \S+ \[(?P<time>[^\]]+)\] "(?P<req>(?:[^"\\]|\\.)*)" (?P<status>\d{3}|-) (?P<bytes>\d+|-)'
+    r'(?:(?:(?P<site>[\w-]+(?:(?:\.[\w-]+)+(?::\d+)?|:\d+)) )?(?P<ip>[\da-fA-F]*[.:][\da-fA-F.:]*(?:%\w+)?) \S+ .*?'
+    r'|[^\s"]+ [^\s"]+ [^\s"]+) \[(?P<time>\d{1,2}/\w{3}/\d{4}:[^\]]{1,30})\] '
+    r'"(?P<req>(?:[^"\\]|\\.)*)" (?P<status>\d{3}|-) (?P<bytes>\d+|-)'
     r'(?: "(?P<ref>(?:[^"\\]|\\.)*)" "(?P<ua>(?:[^"\\]|\\.)*)")?')
+UVICORN = re.compile(r'(?P<ip>[\w.:]+):\d+ - "(?P<req>(?:[^"\\]|\\.)*)" (?P<status>\d{3})\b')
+LOGFMT = re.compile(r'([\w.-]+)=("(?:[^"\\]|\\.)*"|[^\s"]*)(?:\s+|$)')
+# What other programs put in front of a line, one thing after another. Only these: whoever looked for a request
+# anywhere in a line would find the ones that a visitor has written into it, with the address of somebody else.
+WHO = r"(?:(?:[\w.-]+ )?[\w./@-]+(?:\[[^\]\s]*\])?: +)?"                       # the machine and the program
+IN_FRONT = re.compile(
+    r"(?:\d+\|)?[\w.-]+ *\| +"                                               # docker compose, pm2
+    r"|\[pod/[^\]\s]+\] "                                                     # kubectl logs --prefix
+    r"|INFO: +"                                                              # uvicorn
+    r"|<\d{1,3}>1 (?:\S+ ){5}(?:-|(?:\[[^\]]*\])+) "                          # syslog, RFC 5424
+    r"|(?:<\d{1,3}>)?[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d " + WHO +         # syslog, RFC 3164; journald
+    r"|(?P<time>\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:?\d\d)) (?:std(?:out|err) [FP] )?" + WHO)   # Docker, kubelet
 
-IP_KEYS = ("clientIp", "client_ip", "clientIP", "requestIp", "request_ip", "publicIp", "public_ip",
-           "remote_addr", "remoteAddr", "remoteAddress", "remote_ip", "ip", "src_ip", "sourceIp", "source_ip")
-PATH_KEYS = ("requestPath", "path", "request_uri", "requestUri", "uri", "url", "target", "request_path")
+IP_KEYS = ("clientIp", "client_ip", "clientIP", "ClientIP", "requestIp", "request_ip", "publicIp", "public_ip",
+           "remote_addr", "remoteAddr", "remoteAddress", "remoteIp", "remote_ip", "ClientHost", "ip", "src_ip",
+           "sourceIp", "source_ip", "fwd")
+PATH_KEYS = ("requestPath", "path", "request_uri", "requestUri", "uri", "url", "target", "request_path", "requestUrl",
+             "ClientRequestURI", "RequestPath")
 QUERY_KEYS = ("requestQueryString", "requestQuery", "queryString", "query_string", "query", "args")
-METHOD_KEYS = ("requestMethod", "method", "request_method", "http_method", "verb")
-STATUS_KEYS = ("httpStatus", "statusCode", "status", "status_code", "responseStatusCode", "response_status")
-UA_KEYS = ("requestUserAgent", "clientUserAgent", "userAgent", "user_agent", "http_user_agent", "ua", "agent")
-REF_KEYS = ("requestReferer", "referer", "referrer", "http_referer")
-HOST_KEYS = ("requestHostname", "host", "hostname", "domain", "server_name")
-TIME_KEYS = ("timestamp", "time", "ts", "@timestamp", "time_local", "date", "timestampInMs", "startTime")
-SIZE_KEYS = ("responseBodySize", "responseByteSize", "bytes", "body_bytes_sent", "bytes_sent", "response_size", "size")
+METHOD_KEYS = ("requestMethod", "method", "request_method", "http_method", "verb", "ClientRequestMethod", "RequestMethod")
+STATUS_KEYS = ("httpStatus", "statusCode", "status", "status_code", "responseStatusCode", "response_status",
+               "EdgeResponseStatus", "DownstreamStatus")
+UA_KEYS = ("requestUserAgent", "clientUserAgent", "userAgent", "user_agent", "http_user_agent", "ua", "agent",
+           "ClientRequestUserAgent", "request_User-Agent")
+REF_KEYS = ("requestReferer", "referer", "referrer", "http_referer", "ClientRequestReferer", "request_Referer")
+HOST_KEYS = ("requestHostname", "host", "ClientRequestHost", "RequestHost", "hostname", "domain", "server_name")
+TIME_KEYS = ("timestamp", "time", "ts", "@timestamp", "time_local", "date", "timestampInMs", "startTime",
+             "EdgeStartTimestamp")
+SIZE_KEYS = ("responseBodySize", "responseByteSize", "bytes", "body_bytes_sent", "bytes_sent", "response_size", "size",
+             "responseSize", "EdgeResponseBytes", "DownstreamContentSize")
+HEADERS = {"user-agent": "userAgent", "referer": "referer", "host": "host"}
 WAF_KEYS = ("wafAction", "waf_action", "firewallAction")
 RID_KEYS = ("requestId", "request_id")
 
@@ -318,12 +351,30 @@ def as_int(v):
 _TIME_CACHE = {}       # access logs repeat the same second many times
 
 
+class Local(float):
+    """A time that does not say its zone. It is read as UTC until zone() knows better."""
+
+
+# Every offset from UTC, in minutes, that a clock on earth shows.
+OFFSETS = [60 * h for h in range(-12, 15)] + [-570, -210, -150, 210, 270, 330, 345, 390, 525, 570, 630, 765, 825]
+
+
+def zone(newest, now):
+    """How many minutes the clock of these times is ahead of UTC, if the newest of them is at most a quarter of an
+    hour old. 0 when they are fine as they are, or when no zone explains them."""
+    age = {ahead: now - newest + 60 * ahead for ahead in [0] + OFFSETS}
+    good = [ahead for ahead in age if -60 <= age[ahead] <= 900]
+    return 0 if 0 in good or not good else min(good, key=lambda ahead: abs(age[ahead]))
+
+
 def parse_time(v):
     if v in (None, ""):
         return None
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         x = float(v)
-        return x / 1000.0 if x > 1e11 else x
+        while 1e11 < x < 1e20:              # milli-, micro- or nanoseconds
+            x /= 1000.0
+        return x
     s = str(v).strip()
     if s in _TIME_CACHE:
         return _TIME_CACHE[s]
@@ -345,7 +396,7 @@ def _parse_time_text(s):
     except ValueError:
         return None
     if d.tzinfo is None:
-        d = d.replace(tzinfo=dt.timezone.utc)
+        return Local(d.replace(tzinfo=dt.timezone.utc).timestamp())
     return d.timestamp()
 
 
@@ -376,9 +427,10 @@ def _normalize_ip_text(raw):
     elif s.count(":") == 1 and "." in s:
         s = s.split(":")[0]
     try:
-        return str(ipaddress.ip_address(s))
+        addr = ipaddress.ip_address(s.partition("%")[0])       # after "%" any text may stand
     except ValueError:
         return None
+    return str(getattr(addr, "ipv4_mapped", None) or addr)
 
 
 def split_request_line(req):
@@ -389,35 +441,86 @@ def split_request_line(req):
 
 
 def from_combined(line):
-    m = COMBINED.match(line)
+    m, fmt = COMBINED.match(line), "combined"
+    if not m:
+        m, fmt = UVICORN.match(line), "uvicorn"
     if not m:
         return None
-    method, target = split_request_line(m.group("req"))
-    return Record(ts=parse_time(m.group("time")), ip=normalize_ip(m.group("ip")), method=method,
-                  target=target, status=as_int(m.group("status")), ua=m.group("ua") or "",
-                  referer=m.group("ref") or "", host=None, size=as_int(m.group("bytes")), waf=None,
-                  request_id=None, fmt="combined")
+    got = m.groupdict()
+    ip = normalize_ip(got["ip"])
+    if got["ip"] and not ip:
+        return None
+    method, target = split_request_line(got["req"])
+    return Record(ts=parse_time(got.get("time")), ip=ip, method=method,
+                  target=target, status=as_int(got["status"]), ua=got.get("ua") or "",
+                  referer=got.get("ref") or "", host=got.get("site"), size=as_int(got.get("bytes")), waf=None,
+                  request_id=None, fmt=fmt)
+
+
+def from_logfmt(line):
+    at, got = 0, {}
+    while at < len(line):
+        m = LOGFMT.match(line, at)
+        if not m:
+            return None
+        value = m.group(2)
+        got.setdefault(m.group(1), re.sub(r"\\(.)", r"\1", value[1:-1]) if value[:1] == '"' else value)
+        at = m.end()
+    if not (pick(got, PATH_KEYS) and (pick(got, METHOD_KEYS) or pick(got, STATUS_KEYS))):
+        return None
+    if "fwd" in got:
+        got["fwd"] = got["fwd"].split(",")[-1]        # Heroku's router puts the address it sees behind those it is told
+    return from_mapping(got, "logfmt")
+
+
+def flat(obj):
+    """Some logs keep the request in an object of its own: Caddy ("request"), pino and bunyan ("req", "res"),
+    the load balancers of Google Cloud ("httpRequest"). Its fields come beside the others."""
+    parts = [obj[k] for k in ("request", "req", "httpRequest", "res", "response") if isinstance(obj.get(k), dict)]
+    if not parts:
+        return obj
+    out = dict(obj)
+    for part in parts:
+        if isinstance(part.get("headers"), dict):
+            part = dict(part, **{HEADERS[k.lower()]: v for k, v in part["headers"].items() if k.lower() in HEADERS})
+        for k, v in part.items():
+            out.setdefault(k, v)
+    return out
+
+
+def words(v):
+    """A header as text; some logs keep a list of its values."""
+    return " ".join(map(str, v)) if isinstance(v, list) else str(v or "")
 
 
 def from_mapping(obj, fmt):
+    obj = flat(obj)
     target = pick(obj, PATH_KEYS)
     method = pick(obj, METHOD_KEYS)
     request = obj.get("request")
     if target is None and isinstance(request, str):
         method, target = split_request_line(request)
-    target = str(target or "")
+    target, host = str(target or ""), pick(obj, HOST_KEYS)
+    whole = re.match(r"(?i)https?://([^/?#\s]+)(?=[/?#]|$)", target)          # some logs write the whole address
+    if whole:
+        target, host = target[whole.end():] or "/", host or whole.group(1)
     query = pick(obj, QUERY_KEYS)
     if query and "?" not in target and isinstance(query, str):
         target = target + ("" if query.startswith("?") else "?") + query
-    ua = pick(obj, UA_KEYS)
-    if isinstance(ua, list):
-        ua = " ".join(str(x) for x in ua)
     return Record(ts=parse_time(pick(obj, TIME_KEYS)), ip=normalize_ip(pick(obj, IP_KEYS)),
-                  method=(str(method).upper() if method else None), target=target,
-                  status=as_int(pick(obj, STATUS_KEYS)), ua=str(ua or ""),
-                  referer=str(pick(obj, REF_KEYS) or ""), host=pick(obj, HOST_KEYS),
+                  method=(clean(str(method).upper(), 20) if method else None), target=target,
+                  status=as_int(pick(obj, STATUS_KEYS)), ua=words(pick(obj, UA_KEYS)),
+                  referer=words(pick(obj, REF_KEYS)), host=words(host) or None,
                   size=as_int(pick(obj, SIZE_KEYS)), waf=pick(obj, WAF_KEYS),
                   request_id=pick(obj, RID_KEYS), fmt=fmt)
+
+
+def decoded(text):
+    """JSON as Python has it; None when it is none. An array that is nested a hundred thousand times is none."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
 
 
 def app_json(message, outer):
@@ -425,10 +528,7 @@ def app_json(message, outer):
     gives the watcher attribution even where platform logs have none."""
     if not isinstance(message, str) or not message.lstrip().startswith("{") or len(message) > 20000:
         return None
-    try:
-        inner = json.loads(message)
-    except json.JSONDecodeError:
-        return None
+    inner = decoded(message)
     if not isinstance(inner, dict) or not pick(inner, IP_KEYS):
         return None
     rec = from_mapping(inner, "app-json")
@@ -453,6 +553,8 @@ def from_json_object(obj, app_logs):
     request metadata are collected into app_logs by request id."""
     if not isinstance(obj, dict):
         return None
+    if isinstance(obj.get("log"), str) and obj.get("stream") in ("stdout", "stderr"):       # Docker's own files
+        return read_line(obj["log"].rstrip("\r\n"), "auto", app_logs, obj.get("time"))[0]
     if "type" in obj and "data" in obj:                    # vercel logs ... --json
         if obj.get("type") != "request" or not isinstance(obj.get("data"), dict):
             return app_log(obj["data"], app_logs) if isinstance(obj.get("data"), dict) else None
@@ -478,46 +580,65 @@ def from_json_object(obj, app_logs):
     return rec if (rec.target or rec.ip) else None
 
 
+def read_line(line, fmt, app_logs, when=None):
+    """(the record in this line or None, why it is none: "unparsed" or "non_request"). when: the time that the
+    program which kept the line wrote beside it."""
+    for _ in range(5):
+        if fmt in ("auto", "vercel-requests", "vercel-drain", "jsonl") and line.lstrip().startswith("{"):
+            obj = decoded(line.rstrip().rstrip(","))              # with a comma: a piece of an array
+            rec = from_json_object(obj, app_logs)
+            if rec is None:
+                return None, "unparsed" if obj is None else "non_request"
+        else:
+            rec = (from_combined(line) or from_logfmt(line)) if fmt in ("auto", "combined") else None
+        if rec:
+            if when and (rec.ts is None or isinstance(rec.ts, Local)):
+                rec.ts = parse_time(when)
+            return rec, ""
+        front = IN_FRONT.match(line)
+        if not front:
+            break
+        when, line = when or front.group("time"), line[front.end():]
+    return None, "unparsed"
+
+
+ARRAY = re.compile(r"\s*\[\s*(?:\{|\]|$)")      # "[2026-12-24 10:00:00] started" begins no array
+MOST_TRIES = 50
+
+
 def iter_records(lines, fmt, stats, app_logs):
-    buffer = []      # a Log Drain "json" payload is one array spanning lines
+    buffer, tries = [], 0      # a Log Drain "json" payload is one array spanning lines
+
+    def one_by_one(texts):
+        for text in texts:
+            rec, why = read_line(text, fmt, app_logs)
+            if rec:
+                yield rec
+            else:
+                stats[why] += 1
+
+    def array(text):
+        items = decoded(text)
+        return [r for r in (from_json_object(i, app_logs) for i in items) if r] if isinstance(items, list) else None
+
     for raw in lines:
         line = raw.rstrip("\r\n")
         if not line.strip():
             continue
         stats["lines"] += 1
-        if buffer or (fmt in ("auto", "vercel-drain") and line.lstrip().startswith("[")):
-            buffer.append(line)
-            try:
-                arr = json.loads("\n".join(buffer))
-            except json.JSONDecodeError:
-                if len(buffer) > 100000:
-                    stats["unparsed"] += len(buffer)
-                    buffer = []
-                continue
-            buffer = []
-            for item in arr if isinstance(arr, list) else [arr]:
-                rec = from_json_object(item, app_logs)
-                if rec:
-                    yield rec
+        if not buffer and not (fmt in ("auto", "vercel-drain") and ARRAY.match(line)):
+            yield from one_by_one([line])
             continue
-        rec = None
-        if fmt in ("auto", "vercel-requests", "vercel-drain", "jsonl") and line.lstrip().startswith("{"):
-            try:
-                rec = from_json_object(json.loads(line), app_logs)
-            except json.JSONDecodeError:
-                stats["unparsed"] += 1
-                continue
-            if rec is None:
-                stats["non_request"] += 1
-                continue
-        elif fmt in ("auto", "combined"):
-            rec = from_combined(line)
-        if rec is None:
-            stats["unparsed"] += 1
-            continue
-        yield rec
+        buffer.append(line)
+        got = None
+        if line.rstrip().endswith("]") and tries < MOST_TRIES:
+            got, tries = array("\n".join(buffer)), tries + 1
+        if got is not None or len(buffer) > 100000:          # nothing that long is one array: the lines count one by one
+            yield from got if got is not None else one_by_one(buffer)
+            buffer, tries = [], 0
     if buffer:
-        stats["unparsed"] += len(buffer)
+        got = array("\n".join(buffer))
+        yield from got if got is not None else one_by_one(buffer)
 
 
 # --------------------------------------------------------------------------
@@ -526,8 +647,9 @@ def iter_records(lines, fmt, stats, app_logs):
 _HEX = re.compile(r"\\x([0-9a-fA-F]{2})")
 
 
-def variants(s, limit=4096):
-    """The raw string plus up to two rounds of URL-decoding (double encoding)."""
+def variants(s, limit=16384):
+    """The raw string plus up to two rounds of URL-decoding (double encoding). Longer addresses than this no
+    ordinary server takes; what stands behind the limit is not looked at."""
     if not s:
         return []
     s = s[:limit]
@@ -620,9 +742,29 @@ def match_record(rec, rules=None):
 # --------------------------------------------------------------------------
 # Aggregation per source
 # --------------------------------------------------------------------------
+_SOURCES = {}
+
+
+def source_of(ip):
+    """Whom an address stands for: itself, or with IPv6 its /64. A customer gets at least that much, and can use
+    another address of it for every request."""
+    if not ip or ":" not in ip:
+        return ip
+    if ip not in _SOURCES:
+        if len(_SOURCES) > 200000:
+            _SOURCES.clear()
+        _SOURCES[ip] = str(ipaddress.ip_network(ip + "/64", strict=False))
+    return _SOURCES[ip]
+
+
+REFUSED = (403, 429, 444)      # how servers and firewalls turn somebody away
+
+
 class Actor:
     def __init__(self, ip):
         self.ip = ip
+        self.last_let = None        # the last request that nobody turned away
+        self.last_hostile = None    # the last of these that was malicious or a failed login
         self.requests = 0
         self.times = []
         self.first = self.last = None
@@ -663,6 +805,8 @@ class Actor:
 
     def add(self, rec, hits, auth_paths):
         self.requests += 1
+        if rec.ip != self.ip and "/" not in self.ip:
+            self.ip = source_of(rec.ip)             # a second address of the same /64
         if rec.ts is not None:
             self.times.append(rec.ts)
             self.first = rec.ts if self.first is None else min(self.first, rec.ts)
@@ -696,10 +840,15 @@ class Actor:
         if is_auth:
             self.auth.append((rec.ts, rec.status))
         strong = [(rid, cat) for rid, cat in hits if WEIGHT.get(rid, 10) >= WEAK]
+        failed = is_auth and rec.status in AUTH_FAIL
         # Hostile: a malicious hit, a not-found or a failed login. analyse() reads
         # this share to tell a shared address from an attacker.
-        if strong or rec.status == 404 or (is_auth and rec.status in AUTH_FAIL):
+        if strong or rec.status == 404 or failed:
             self.hostile += 1
+        if rec.ts is not None and not blocked and (rec.status not in REFUSED or failed and rec.status == 403):
+            self.last_let = max(self.last_let or rec.ts, rec.ts)
+            if strong or failed:
+                self.last_hostile = max(self.last_hostile or rec.ts, rec.ts)
         if not hits:
             return
         for rid, cat in hits:
@@ -788,24 +937,19 @@ INTERNAL_NETS = [ipaddress.ip_network(n) for n in (
     "172.16.0.0/12", "192.168.0.0/16", "::/128", "::1/128", "fc00::/7", "fe80::/10")]
 
 
-def is_internal(ip):
-    try:
-        addr = ipaddress.ip_address(ip)
-    except (TypeError, ValueError):
-        return False
-    if addr.version == 6 and addr.ipv4_mapped:
-        addr = addr.ipv4_mapped
-    return any(addr in n for n in INTERNAL_NETS if n.version == addr.version)
-
-
 def in_networks(ip, nets):
+    """Is an address, or a part of a /64, in one of these networks?"""
     if not ip or not nets:
         return False
     try:
-        addr = ipaddress.ip_address(ip)
+        its = ipaddress.ip_network(normalize_ip(ip) or ip)
     except ValueError:
         return False
-    return any(addr in n for n in nets if n.version == addr.version)
+    return any(its.overlaps(n) for n in nets if n.version == its.version)
+
+
+def is_internal(ip):
+    return in_networks(ip, INTERNAL_NETS)
 
 
 def parse_networks(values):
@@ -818,7 +962,7 @@ def parse_networks(values):
     return nets
 
 
-def assess(actor, cfg, protected, total_requests, suspect_proxy):
+def assess(actor, cfg, protected, total_requests, suspect_proxy, key):
     w = cfg["window_seconds"]
     behaviours = {}
     has_ts = bool(actor.times)
@@ -891,20 +1035,25 @@ def assess(actor, cfg, protected, total_requests, suspect_proxy):
     if takeover:
         categories.add("account-takeover")
 
+    # A few requests that the site turned down or did not know are what every site sees all day, however bad they
+    # look. Not so a text that is meant for a logger or for an AI: the log that keeps it is where it works.
+    stray = 0 < actor.malicious < 5 and not set(behaviours) - {"payload-diversity"} \
+        and not {"inj.log4shell", "meta.ai-manipulation"} & set(actor.rule_hits)
     if takeover or (actor.reached_sink and actor.possible_success) or \
             ("ai-manipulation" in categories and injected and actor.possible_success):
         severity = "critical"
-    elif actor.possible_success or actor.reached_sink or score >= 70:
+    elif actor.possible_success or actor.reached_sink or score >= 70 and not stray:
         severity = "high"
     elif score >= 35:
         severity = "medium"
     else:
         severity = "low"
 
+    # What goes on: with these, requests count that look ordinary one by one.
+    broad = {"enumeration", "flood", "param-discovery", "host-enumeration", "bulk-download"} & set(behaviours)
     is_protected = in_networks(actor.ip, protected)
     first = actor.first
     day = dt.datetime.fromtimestamp(first, dt.timezone.utc).strftime("%Y%m%d") if first else "nodate"
-    key = actor.ip or "unknown"
     inc = {
         "id": "INC-%s-%s" % (day, hashlib.sha256(key.encode()).hexdigest()[:8]),
         "source_ip": actor.ip,
@@ -914,6 +1063,7 @@ def assess(actor, cfg, protected, total_requests, suspect_proxy):
         "attack_ids": sorted({a for c in categories for a in ATTACK_IDS.get(c, [])}),
         "first_seen": iso(actor.first),
         "last_seen": iso(actor.last),
+        "last_let_through": iso(actor.last_let if broad else actor.last_hostile),
         "requests": actor.requests,
         "share_of_traffic": round(actor.requests / total_requests, 4) if total_requests else 0,
         "malicious_requests": actor.malicious,
@@ -1074,20 +1224,32 @@ def parse_since(text, now):
     return now - int(m.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
 
 
-def analyse(lines, fmt="auto", cfg=None, protected=None, since=None):
+def analyse(lines, fmt="auto", cfg=None, protected=None, since=None, now=None):
     cfg = cfg or dict(DEFAULTS, ignore_nets=[])
     protected = protected or []
     stats = collections.Counter()
     app_logs = collections.defaultdict(list)
-    records = []
-    for rec in iter_records(lines, fmt, stats, app_logs):
+    warnings, records, local = [], [], []
+
+    def take(rec):
         if since is not None and rec.ts is not None and rec.ts < since:
             stats["before_since"] += 1
-            continue
-        if in_networks(rec.ip, cfg["ignore_nets"]):
+        elif in_networks(rec.ip, cfg["ignore_nets"]):
             stats["ignored"] += 1
-            continue
-        records.append(rec)
+        else:
+            records.append(rec)
+
+    for rec in iter_records(lines, fmt, stats, app_logs):
+        (local.append if since is not None and isinstance(rec.ts, Local) else take)(rec)
+    if local:                               # times without a zone: the newest line tells which clock they come from
+        ahead = zone(max(rec.ts for rec in local), dt.datetime.now(dt.timezone.utc).timestamp() if now is None else now)
+        if ahead:
+            warnings.append("the times in %d records do not say their time zone. They are read as UTC%+03d:%02d, "
+                            "because the newest one would be hours away from now otherwise."
+                            % (len(local), int(ahead / 60), abs(ahead) % 60))
+        for rec in local:
+            rec.ts = float(rec.ts) - 60 * ahead
+            take(rec)
     for rec in records:                     # attach app errors logged under the same request id
         if rec.request_id and str(rec.request_id) in app_logs:
             rec.messages.extend(app_logs[str(rec.request_id)])
@@ -1102,12 +1264,15 @@ def analyse(lines, fmt="auto", cfg=None, protected=None, since=None):
         formats[rec.fmt] += 1
         if rec.ts is not None:
             ts_all.append(rec.ts)
-        key = rec.ip or "unknown"
-        actor = actors.get(key) or actors.setdefault(key, Actor(rec.ip))
-        actor.add(rec, matcher.match(rec), auth_paths)
+        hits, key = matcher.match(rec), source_of(rec.ip) or "unknown"
+        # Without addresses nobody can tell the visitors apart, but the kinds of attack: each is an incident of its
+        # own, so that the first one of a day does not hide all that come later.
+        kinds = [] if rec.ip else sorted({cat for rid, cat in hits if WEIGHT.get(rid, 10) >= WEAK})
+        for key, part in [(key + "|" + k, [h for h in hits if h[1] == k]) for k in kinds] or [(key, hits)]:
+            actor = actors.get(key) or actors.setdefault(key, Actor(rec.ip))
+            actor.add(rec, part, auth_paths)
 
     total = len(records)
-    warnings = []
     no_ip = sum(1 for r in records if not r.ip)
     if total and no_ip / total > 0.5:
         warnings.append("%d of %d records carry no client IP: per-IP blocking is impossible from this source. "
@@ -1143,7 +1308,7 @@ def analyse(lines, fmt="auto", cfg=None, protected=None, since=None):
 
     skip = set(proxies) | {a.ip for a in actors.values() if a.ip and in_networks(a.ip, protected)}
     incidents, noise_sources, noise_requests = [], 0, 0
-    for a in actors.values():
+    for key, a in actors.items():
         quiet = not a.malicious and not a.notfound and not a.auth and a.requests < cfg["rate_per_minute"]
         # Breadth or volume can be the whole story: a name-fuzzing, vhost-fuzzing or
         # bulk-reading source is assessed even when each request looks ordinary.
@@ -1152,7 +1317,7 @@ def analyse(lines, fmt="auto", cfg=None, protected=None, since=None):
             or len(a.host_events) >= cfg["host_enum_min"] or a.data_bytes >= cfg["bulk_bytes"]
         if quiet and not breadth:
             continue
-        inc = assess(a, cfg, protected, total, a.ip in proxies)
+        inc = assess(a, cfg, protected, total, a.ip in proxies, key)
         if inc["score"] >= cfg["min_score"] or inc["severity"] in ("high", "critical"):
             incidents.append(inc)
         elif a.malicious:
