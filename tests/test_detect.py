@@ -276,6 +276,24 @@ class Formats(unittest.TestCase):
         self.assertLess(time.perf_counter() - begin, 5)
 
 
+class AbsurdValues(unittest.TestCase):
+    """An app may copy into its log what a visitor sent, over its own fields. One such line must not stop the run."""
+
+    def test_times_and_numbers_without_sense(self):
+        good = {"time": AT, "ip": "203.0.113.7", "method": "GET", "path": PAYLOAD, "status": 200, "size": 10}
+        huge = "1" + "0" * 400
+        for key, values in (("time", ("1e400", "-1e400", "NaN", "1e20", "-62135596801", huge, '"0001-01-01T00:00:00+14:00"', '"9999-12-31T23:59:59-14:00"', '"%s"' % huge)),
+                            ("status", ("1e400", "NaN", huge, "[[]]", '"\\u00b2"')), ("size", ("1e400", "-1e400", huge, "1e20", "{}"))):
+            for value in values:
+                line = json.dumps(dict(good, **{key: "HERE"})).replace('"HERE"', value)
+                for since in (None, AT - 900):
+                    with self.subTest("%s: %s, since %s" % (key, value[:30], since)):
+                        report = run([line, json.dumps(dict(good, ip="203.0.113.8"))], since=since, now=AT)
+                        json.dumps(report)
+                        self.assertEqual(report["input"]["records"], 2)
+                        self.assertIn("203.0.113.8", by_ip(report))
+
+
 class Clocks(unittest.TestCase):
     def since(self, text, now=AT, window=900):
         line = json.dumps({"time": text, "ip": "203.0.113.7", "method": "GET", "path": PAYLOAD, "status": 200})

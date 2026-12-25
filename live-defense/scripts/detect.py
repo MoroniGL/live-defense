@@ -342,13 +342,16 @@ def pick(obj, keys):
 
 
 def as_int(v):
+    """A number of sensible size, or None: one absurd value in one line must not stop the whole run."""
     try:
-        return int(v)
-    except (TypeError, ValueError):
+        n = int(v)
+    except (TypeError, ValueError, OverflowError):
         return None
+    return n if abs(n) < 10 ** 15 else None
 
 
 _TIME_CACHE = {}       # access logs repeat the same second many times
+LAST_DAY = 253402214400         # the last day of the year 9999, which no zone can push out of the calendar
 
 
 class Local(float):
@@ -368,17 +371,22 @@ def zone(newest, now):
 
 
 def parse_time(v):
+    """Seconds since 1970, or None for what is no time or has no date in any calendar."""
     if v in (None, ""):
         return None
     if isinstance(v, (int, float)) and not isinstance(v, bool):
-        x = float(v)
+        try:
+            x = float(v)
+        except OverflowError:
+            return None
         while 1e11 < x < 1e20:              # milli-, micro- or nanoseconds
             x /= 1000.0
-        return x
+        return x if 0 <= x < LAST_DAY else None
     s = str(v).strip()
     if s in _TIME_CACHE:
         return _TIME_CACHE[s]
     out = _parse_time_text(s)
+    out = out if out is not None and 0 <= out < LAST_DAY else None
     if len(_TIME_CACHE) < 100000:
         _TIME_CACHE[s] = out
     return out
